@@ -2,6 +2,26 @@
 
 Thanks for helping. Holmes Local is a beta, and the bar for what gets merged is deliberately high, because every automation has to work every time on a small local model.
 
+## How this works
+
+Holmes is open source and run by volunteers. Contribute if you want to, when you want to.
+
+- **You manage your own work.** Pick an issue, or open one with your own idea. Nobody assigns tasks, sets deadlines, or tracks your hours.
+- **The maintainers are mostly hands off.** We review and merge pull requests, but we don't manage contributors day to day. Reviews can take a while, and a friendly ping on the PR is fine.
+- **Say what you're working on.** Comment on the issue so two people don't build the same thing. If you stop, leave a note so someone else can pick it up. No hard feelings.
+- **This is unpaid and voluntary.** It is not a job or an internship. Your merged work is credited to you publicly in the Git history.
+
+## AI contributions
+
+AI written code is allowed. You are still responsible for everything you submit.
+
+- **Know your code.** Read every line and be ready to explain what it does and why. If you can't explain it, don't open the PR.
+- **Don't break existing features.** Run the app and check the feature you changed, plus anything that depends on it.
+- **Stress test it.** Try to break your own change before we do: repeat it many times, use empty and very long inputs, switch apps halfway through, turn Ollama off, and deny a permission.
+- **Show your testing.** Write what you tried and what happened in the PR. A short screen recording helps a lot for anything visible.
+
+PRs that are clearly untested, or that the author can't explain, will be closed.
+
 ## Workflow
 
 1. **Issue first.** Every contribution starts with an issue before a PR opens, using the templates under `.github/ISSUE_TEMPLATE`: a bug report for reproducible bugs, a feature request for features, a maintenance or chore issue for exploration and cleanup. One issue may back several small PRs.

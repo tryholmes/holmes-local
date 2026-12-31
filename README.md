@@ -163,6 +163,10 @@ Set your own Development Team in Xcode if building repeatedly, ad hoc signing re
 
 ## ➤ Contributing
 
+Holmes is open source, so contribute if you want to and work on what you like. You manage your own work: no assigned tasks, no deadlines, no set hours. The maintainers mostly just review and merge.
+
+AI written code is welcome as long as you understand it, it doesn't break any existing feature, and you stress tested it first.
+
 Issue first, one change per branch, explain what changed and how you tested it. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 
