@@ -1,19 +1,28 @@
 # Holmes cloud
 
-Everything Holmes sends off the Mac lives in one Appwrite Cloud project (`holmes`, region San Francisco).
+Everything Holmes sends off the Mac goes to one Vercel project, `holmes-analytics`, at https://holmes-analytics.vercel.app. Its code is in `vercel/`, and its data is in a Neon Postgres database connected to the project.
 
-| Piece | Where it runs | What it does |
-|---|---|---|
-| `functions/download` | https://holmes-download.appwrite.network | The website's Download buttons open this. It records the click (country, referrer, browser) in the `downloads` table, then redirects to the GitHub releases page. Crawlers are redirected but not counted. |
-| `functions/track` | Called by the app through the Appwrite SDK | `install` events keep one row per Mac in `installs` (Holmes version, macOS version, Mac model, Region setting, country, first and last seen, launches). `signin` events also keep one row per account in `users`, reading the email and name from the verified Appwrite account, never from the request. |
-| `dashboard` | https://holmes-analytics.appwrite.network | Admin analytics in three sections: website download tracking, accounts (sign ups and sign ins), and installs (current Macs running Holmes), each with regions, versions, and daily charts. Sign in with an emailed code; only members of the `admins` team can see data. |
+| Route | What it does |
+|---|---|
+| `POST /api/auth/signup` | Creates an account from a name, email and password, and returns a session token. |
+| `POST /api/auth/signin` | Checks an email and password and returns a session token. |
+| `GET` or `DELETE /api/auth/session` | Returns the signed in account, or signs this Mac out. |
+| `POST /api/track` | `install` events keep one row per Mac (Holmes version, macOS version, Mac model, Region setting, locale, country, first and last seen, launches). `signin` events also update one row per account, reading the email and name from the session, never from the request. |
+| `GET /download` | Counts a click on a website Download button (country, referrer, browser), then redirects to the GitHub releases page. Crawlers are redirected but not counted. |
+| `/` | Admin analytics in three sections: website downloads, accounts and installs. It asks for the admin password. |
 
 ## Data and access
 
-* Database `holmes` with tables `downloads`, `installs`, `users`, and `sign_ins` (one row per sign in, so sign ins can be counted per day). Each table grants read to `team:admins` only; nothing is readable or writable by the app or the public directly. The functions write with the per execution key Appwrite provides.
-* Country comes from Appwrite's country header when present, otherwise from a short lookup of the caller's IP at country.is. The app separately reports the Mac's Region setting.
-* Add an admin by adding their account to the `admins` team in the Appwrite console.
+* Passwords are stored as scrypt hashes and session tokens as SHA 256 hashes. Sessions last a year. Sign up, sign in and the admin password are limited per address.
+* Email addresses are not verified, and there is no password reset yet. Both need an email sending service.
+* Country comes from the header Vercel adds to each request.
+* `lib/db.js` creates the tables the first time a route runs.
+* `DATABASE_URL` comes from the Neon connection. `DASHBOARD_PASSWORD` is set by hand in the project's environment variables; changing it and deploying again signs every admin out.
 
 ## Deploying
 
-Each folder is deployed as is. Functions use the Node 22 runtime with entrypoint `src/main.js` and build command `npm install`. The dashboard is a static site served from its folder root.
+From `holmes/cloud/vercel`, run `npx vercel@latest deploy --prod`. The project is not connected to GitHub, so a push does not deploy it.
+
+## Data from before the move
+
+Accounts and counts used to live in Appwrite. Passwords could not be moved, so people from that time create their account again. `npm run import-appwrite` copies the old counts if that Appwrite project is ever restored; see the script for the key it needs.
