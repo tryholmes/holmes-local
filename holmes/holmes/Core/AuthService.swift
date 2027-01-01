@@ -1,7 +1,6 @@
 import Foundation
-import Appwrite
 
-struct AuthUser: Equatable {
+struct AuthUser: Equatable, Decodable {
     let id: String
     let name: String
     let email: String
@@ -17,8 +16,8 @@ extension Notification.Name {
     static let holmesDidSignOut = Notification.Name("HolmesDidSignOut")
 }
 
-/// Email and password accounts through Appwrite. Signing in is required to use
-/// Holmes; the SDK persists the session, so this only asks once per Mac.
+/// Email and password accounts on the Holmes server. Signing in is required to
+/// use Holmes; the session is stored, so this only asks once per Mac.
 @MainActor
 final class AuthService: ObservableObject {
     static let shared = AuthService()
@@ -26,27 +25,29 @@ final class AuthService: ObservableObject {
     @Published private(set) var currentUser: AuthUser?
     @Published private(set) var isWorking = false
 
-    private let account = Account(HolmesCloud.client)
     private static let lastEmailKey = "HolmesCloud.lastSignedInEmail"
 
     var isSignedIn: Bool { currentUser != nil }
 
-    /// Restores the session the SDK stored on a previous launch. Returns true
-    /// when the user is signed in. Offline with a stored session counts as
-    /// signed in so Holmes still works without a connection.
+    /// Restores the session stored on a previous launch. Returns true when the
+    /// user is signed in. Offline with a stored session counts as signed in so
+    /// Holmes still works without a connection; only the server saying the
+    /// session is over signs the user out.
     @discardableResult
     func restoreSession() async -> Bool {
+        guard HolmesCloud.sessionToken != nil else {
+            currentUser = nil
+            return false
+        }
         do {
-            currentUser = try await fetchUser()
+            let data = try await HolmesCloud.send("GET", "auth/session")
+            remember(try JSONDecoder().decode(AccountAnswer.self, from: data).user)
             return true
-        } catch let error as AppwriteError where (error.code ?? 0) > 0 && (error.code ?? 0) < 500 {
+        } catch let error as HolmesCloudError where error.status == 401 {
+            HolmesCloud.sessionToken = nil
             currentUser = nil
             return false
         } catch {
-            guard HolmesCloud.hasStoredSession else {
-                currentUser = nil
-                return false
-            }
             let email = UserDefaults.standard.string(forKey: Self.lastEmailKey) ?? ""
             currentUser = AuthUser(id: "", name: "", email: email)
             return true
@@ -57,35 +58,27 @@ final class AuthService: ObservableObject {
         try validate(mode: .signIn, name: "", email: email, password: password)
         isWorking = true
         defer { isWorking = false }
-        try await createSession(email: normalized(email), password: password, mode: .signIn)
-        try await finishSignIn(mode: .signIn)
+        try await authenticate("auth/signin", ["email": normalized(email), "password": password], mode: .signIn)
     }
 
     func signUp(name: String, email: String, password: String) async throws {
         try validate(mode: .createAccount, name: name, email: email, password: password)
         isWorking = true
         defer { isWorking = false }
-        do {
-            _ = try await account.create(
-                userId: ID.unique(),
-                email: normalized(email),
-                password: password,
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        } catch {
-            throw Self.failure(for: error, mode: .createAccount)
-        }
-        try await createSession(email: normalized(email), password: password, mode: .createAccount)
-        try await finishSignIn(mode: .createAccount)
+        try await authenticate("auth/signup", [
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "email": normalized(email),
+            "password": password,
+        ], mode: .createAccount)
     }
 
     func signOut() async {
         do {
-            _ = try await account.deleteSession(sessionId: "current")
+            try await HolmesCloud.send("DELETE", "auth/session")
         } catch {
             print("[Auth] Remote sign out failed, clearing the local session anyway: \(error.localizedDescription)")
         }
-        HolmesCloud.clearStoredSession()
+        HolmesCloud.sessionToken = nil
         currentUser = nil
     }
 
@@ -101,43 +94,33 @@ final class AuthService: ObservableObject {
         email.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func createSession(email: String, password: String, mode: AuthMode) async throws {
-        do {
-            _ = try await account.createEmailPasswordSession(email: email, password: password)
-        } catch let error as AppwriteError where error.type == "user_session_already_exists" {
-            // A stale session is still stored; replace it with this account's.
-            _ = try? await account.deleteSession(sessionId: "current")
-            do {
-                _ = try await account.createEmailPasswordSession(email: email, password: password)
-            } catch {
-                throw Self.failure(for: error, mode: mode)
-            }
-        } catch {
-            throw Self.failure(for: error, mode: mode)
-        }
-    }
+    private struct AccountAnswer: Decodable { let user: AuthUser }
+    private struct SessionAnswer: Decodable { let token: String; let user: AuthUser }
 
-    private func finishSignIn(mode: AuthMode) async throws {
+    private func authenticate(_ path: String, _ fields: [String: String], mode: AuthMode) async throws {
         do {
-            currentUser = try await fetchUser()
+            let data = try await HolmesCloud.send("POST", path, body: JSONEncoder().encode(fields))
+            let answer = try JSONDecoder().decode(SessionAnswer.self, from: data)
+            HolmesCloud.sessionToken = answer.token
+            remember(answer.user)
         } catch {
             throw Self.failure(for: error, mode: mode)
         }
         HolmesCloud.sendSignInEvent()
     }
 
-    private func fetchUser() async throws -> AuthUser {
-        let user = try await account.get()
+    private func remember(_ user: AuthUser) {
         UserDefaults.standard.set(user.email, forKey: Self.lastEmailKey)
-        return AuthUser(id: user.id, name: user.name, email: user.email)
+        currentUser = user
     }
 
     nonisolated static func failure(for error: Error, mode: AuthMode) -> AuthFailure {
         if let failure = error as? AuthFailure { return failure }
-        if let appwrite = error as? AppwriteError {
-            return AuthFailure(message: AuthErrorMessages.message(code: appwrite.code, type: appwrite.type, mode: mode))
+        if let answer = error as? HolmesCloudError {
+            return AuthFailure(message: AuthErrorMessages.message(code: answer.status, type: answer.type, mode: mode))
         }
-        // Anything that isn't an Appwrite response is a transport failure.
+        if error is DecodingError { return AuthFailure(message: AuthErrorMessages.generic) }
+        // Anything else never got an answer from the server.
         return AuthFailure(message: AuthErrorMessages.offline)
     }
 }

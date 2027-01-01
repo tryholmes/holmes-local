@@ -1,7 +1,7 @@
 import Foundation
 
-// Pure helpers behind sign in and install tracking. Nothing here imports the
-// Appwrite SDK, so holmes/tests/run-auth-validation-tests.sh can compile this
+// Pure helpers behind sign in and install tracking. Nothing here talks
+// to the network, so holmes/tests/run-auth-validation-tests.sh can compile this
 // file on its own.
 
 // MARK: - Input validation
@@ -50,13 +50,16 @@ enum AuthErrorMessages {
     static let offline = "Holmes can\u{2019}t reach the sign in server. Check your internet connection and try again."
     static let generic = "Something went wrong signing you in. Please try again."
 
-    /// Maps an Appwrite error code and type to a user facing message. `code`
+    /// Maps a Holmes server error code and type to a user facing message. `code`
     /// is nil or 0 when the request never got an HTTP response.
     static func message(code: Int?, type: String?, mode: AuthMode) -> String {
         let type = type ?? ""
         switch type {
         case "user_invalid_credentials", "user_password_mismatch":
             return "That email and password don\u{2019}t match. Check them and try again."
+        case "user_not_found":
+            // Accounts made before Holmes moved servers have to be made again.
+            return "There\u{2019}s no Holmes account for this email yet. If you signed up before, please create your account again."
         case "user_already_exists", "user_email_already_exists":
             return "An account with this email already exists. Sign in instead."
         case "password_recently_used", "password_personal_data":
@@ -121,8 +124,8 @@ struct DeviceFacts: Equatable {
         return trimmed.isEmpty ? fallback : trimmed
     }
 
-    /// The JSON body for the "track" function. Email is never included; the
-    /// function reads the verified user server side.
+    /// The JSON body for the "track" route. Email is never included; the
+    /// server reads the account from the session.
     func trackBody(event: String, installID: String) -> String {
         let payload: [String: String] = [
             "event": event,
