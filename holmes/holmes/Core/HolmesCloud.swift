@@ -1,20 +1,26 @@
 import Foundation
-import Appwrite
-import AppwriteEnums
 
-/// The only network service Holmes talks to besides the local model: Appwrite,
-/// for the account and a tiny usage count. What is sent is exactly
-/// `DeviceFacts.trackBody`: an install id, the Holmes and macOS versions, the
-/// Mac model, region and locale. Screen, voice and task content never leave
-/// this Mac.
+/// An answer from the Holmes server that isn't a success. `type` is a stable
+/// name such as "user_invalid_credentials"; AuthErrorMessages words it.
+struct HolmesCloudError: Error, Equatable {
+    let status: Int
+    let type: String?
+}
+
+/// The only network service Holmes talks to besides the local model: the
+/// Holmes server on Vercel (holmes/cloud/vercel), for the account and a tiny
+/// usage count. What is counted is exactly `DeviceFacts.trackBody`: an install
+/// id, the Holmes and macOS versions, the Mac model, region and locale.
+/// Screen, voice and task content never leave this Mac.
 enum HolmesCloud {
-    static let endpoint = "https://sfo.cloud.appwrite.io/v1"
-    static let projectID = "holmes"
-    static let trackFunctionID = "track"
+    static let endpoint = URL(string: "https://holmes-analytics.vercel.app/api")!
 
-    static let client: Client = Client()
-        .setEndpoint(endpoint)
-        .setProject(projectID)
+    /// Never caches, so an account answer can't be stale or left on disk.
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        return URLSession(configuration: configuration)
+    }()
 
     private static let throttle = InstallPingThrottle(store: UserDefaultsCloudStore())
 
@@ -64,43 +70,49 @@ enum HolmesCloud {
     static func track(event: String) async -> Bool {
         let body = deviceFacts.trackBody(event: event, installID: installID)
         do {
-            let execution = try await Functions(client).createExecution(
-                functionId: trackFunctionID,
-                body: body,
-                async: false,
-                path: "/",
-                method: .pOST,
-                headers: ["content-type": "application/json"]
-            )
-            let ok = (200..<300).contains(execution.responseStatusCode)
-                && execution.responseBody.replacingOccurrences(of: " ", with: "").contains("\"ok\":true")
-            if !ok {
-                print("[HolmesCloud] \(event) event not accepted (status \(execution.responseStatusCode))")
-            }
-            return ok
+            try await send("POST", "track", body: Data(body.utf8))
+            return true
         } catch {
-            print("[HolmesCloud] \(event) event failed: \(error.localizedDescription)")
+            print("[HolmesCloud] \(event) event failed: \(error)")
             return false
         }
     }
 
-    // MARK: Stored session
+    // MARK: Requests
 
-    /// The SDK keeps the session cookie in UserDefaults under the endpoint host.
-    private static var cookieKey: String { URL(string: endpoint)?.host ?? "" }
-
-    /// True when a session cookie is stored locally. Used only when the server
-    /// can't be reached, so an offline launch doesn't lock a signed in user out.
-    static var hasStoredSession: Bool {
-        let cookies = UserDefaults.standard.stringArray(forKey: cookieKey) ?? []
-        return cookies.contains { cookie in
-            cookie.hasPrefix("a_session_\(projectID)=")
-                && !cookie.hasPrefix("a_session_\(projectID)=;")
-                && !cookie.lowercased().contains("max-age=0")
+    /// Sends one request, with the stored session token when there is one.
+    /// Throws HolmesCloudError for an error answer, and URLError when the
+    /// server can't be reached.
+    @discardableResult
+    static func send(_ method: String, _ path: String, body: Data? = nil) async throws -> Data {
+        var request = URLRequest(url: endpoint.appendingPathComponent(path))
+        request.httpMethod = method
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        if let token = sessionToken {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let answer = try? JSONDecoder().decode(ErrorAnswer.self, from: data)
+            throw HolmesCloudError(status: status, type: answer?.type)
+        }
+        return data
     }
 
-    static func clearStoredSession() {
-        UserDefaults.standard.removeObject(forKey: cookieKey)
+    private struct ErrorAnswer: Decodable { let type: String? }
+
+    // MARK: Stored session
+
+    private static let sessionTokenKey = "HolmesCloud.sessionToken"
+
+    /// Set while signed in. It stays across launches, so Holmes asks once per
+    /// Mac and an offline launch doesn't lock a signed in user out.
+    static var sessionToken: String? {
+        get { UserDefaults.standard.string(forKey: sessionTokenKey) }
+        set { UserDefaults.standard.set(newValue, forKey: sessionTokenKey) }
     }
 }

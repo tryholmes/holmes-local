@@ -48,6 +48,8 @@ struct AuthValidationTests {
         // Error mapping.
         let invalid = AuthErrorMessages.message(code: 401, type: "user_invalid_credentials", mode: .signIn)
         expect(invalid.contains("don\u{2019}t match"), "Invalid credentials message")
+        let unknown = AuthErrorMessages.message(code: 404, type: "user_not_found", mode: .signIn)
+        expect(unknown.contains("create your account again"), "Accounts from the old server are told to sign up again")
         let exists = AuthErrorMessages.message(code: 409, type: "user_already_exists", mode: .createAccount)
         expect(exists.contains("already exists") && exists.contains("Sign in"), "Existing user is told to sign in")
         expect(AuthErrorMessages.message(code: 409, type: nil, mode: .createAccount) == exists, "Bare 409 means existing user")

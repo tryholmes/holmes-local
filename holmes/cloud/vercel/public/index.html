@@ -9,7 +9,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/appwrite@27.0.0/dist/iife/sdk.js"></script>
 <style>
   :root {
     color-scheme: dark;
@@ -164,21 +163,12 @@
     <img class="wordmark" src="wordmark.svg" alt="Holmes">
     <p class="lede">Downloads, accounts, and installs for Holmes.</p>
 
-    <form id="email-form" novalidate>
+    <form id="password-form" novalidate>
       <div class="field">
-        <label for="email">Admin email</label>
-        <input id="email" type="email" autocomplete="email" required placeholder="you@example.com">
+        <label for="password">Admin password</label>
+        <input id="password" type="password" autocomplete="current-password" required>
       </div>
-      <button class="primary" type="submit" id="email-submit">Email me a sign in code</button>
-    </form>
-
-    <form id="code-form" novalidate hidden>
-      <div class="field">
-        <label for="code">6 digit code sent to <span id="code-email"></span></label>
-        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
-      </div>
-      <button class="primary" type="submit" id="code-submit">Sign in</button>
-      <button class="quiet" type="button" id="code-back">Use a different email</button>
+      <button class="primary" type="submit" id="password-submit">Sign in</button>
     </form>
 
     <div class="message" id="gate-message" role="status" aria-live="polite"></div>
@@ -334,19 +324,9 @@
 
 <script>
 (() => {
-  const { Client, Account, TablesDB, Teams, Query, ID } = Appwrite;
-  const ENDPOINT = 'https://sfo.cloud.appwrite.io/v1';
-  const PROJECT = 'holmes';
-  const DATABASE = 'holmes';
-  const ADMIN_TEAM = 'admins';
   const RELEASES_API = 'https://api.github.com/repos/tryholmes/holmes-local/releases?per_page=100';
   const DAY = 86400000;
   const CURRENT_WINDOW_DAYS = 30;
-
-  const client = new Client().setEndpoint(ENDPOINT).setProject(PROJECT);
-  const account = new Account(client);
-  const tables = new TablesDB(client);
-  const teams = new Teams(client);
 
   const $ = (id) => document.getElementById(id);
   const fmt = new Intl.NumberFormat('en-US');
@@ -364,7 +344,7 @@
 
   const state = {
     view: 'downloads', rangeDays: 30, versionKey: 'macos_version',
-    sort: { key: 'signed_up_at', dir: -1 }, search: '', data: null, pendingUserId: null,
+    sort: { key: 'signed_up_at', dir: -1 }, search: '', data: null,
   };
 
   /* ---------- Sign in with an emailed code ---------- */
@@ -374,71 +354,50 @@
     m.classList.toggle('error', isError);
   }
 
-  $('email-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const email = $('email').value.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setGateMessage('Enter a valid email address.', true);
-    $('email-submit').disabled = true;
-    setGateMessage('Sending a code…');
-    try {
-      const token = await account.createEmailToken({ userId: ID.unique(), email });
-      state.pendingUserId = token.userId;
-      $('code-email').textContent = email;
-      $('email-form').hidden = true;
-      $('code-form').hidden = false;
-      $('code').focus();
-      setGateMessage('Check your inbox. The code expires in 15 minutes.');
-    } catch (err) {
-      setGateMessage(err?.code === 429 ? 'Too many attempts. Wait a minute, then try again.' : `Couldn't send a code: ${err.message}`, true);
-    } finally {
-      $('email-submit').disabled = false;
+  async function api(path, options = {}) {
+    const response = await fetch(path, { credentials: 'same-origin', ...options });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err = new Error(body.error ?? `The server answered ${response.status}`);
+      err.code = response.status;
+      throw err;
     }
-  });
+    return body;
+  }
 
-  $('code-form').addEventListener('submit', async (event) => {
+  $('password-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const secret = $('code').value.trim();
-    if (!/^\d{6}$/.test(secret)) return setGateMessage('Enter the 6 digit code from the email.', true);
-    $('code-submit').disabled = true;
+    const password = $('password').value;
+    if (!password) return setGateMessage('Enter the admin password.', true);
+    $('password-submit').disabled = true;
     setGateMessage('Signing in…');
     try {
-      await account.createSession({ userId: state.pendingUserId, secret });
+      await api('/api/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) });
+      $('password').value = '';
       await enter();
     } catch (err) {
-      setGateMessage(err?.code === 401 ? 'That code is wrong or expired. Request a new one.' : `Couldn't sign in: ${err.message}`, true);
+      setGateMessage(err?.code === 401 ? 'That password is wrong.' : `Couldn't sign in: ${err.message}`, true);
     } finally {
-      $('code-submit').disabled = false;
+      $('password-submit').disabled = false;
     }
-  });
-
-  $('code-back').addEventListener('click', () => {
-    $('code-form').hidden = true;
-    $('email-form').hidden = false;
-    $('code').value = '';
-    setGateMessage('');
   });
 
   $('sign-out').addEventListener('click', async () => {
-    try { await account.deleteSession({ sessionId: 'current' }); } catch {}
+    try { await api('/api/session', { method: 'DELETE' }); } catch {}
     showGate();
   });
 
   function showGate(message = '', isError = false) {
     $('app').hidden = true;
     $('gate').hidden = false;
-    $('email-form').hidden = false;
-    $('code-form').hidden = true;
     setGateMessage(message, isError);
+    $('password').focus();
   }
 
   async function enter() {
-    const me = await account.get();
-    const membership = await teams.list({ queries: [Query.equal('$id', ADMIN_TEAM)] }).catch(() => ({ teams: [] }));
-    if (!membership.teams.some((t) => t.$id === ADMIN_TEAM)) {
-      try { await account.deleteSession({ sessionId: 'current' }); } catch {}
-      return showGate(`${me.email} isn't an admin for Holmes analytics. Ask an admin to add you to the admins team.`, true);
-    }
-    $('who').textContent = me.email;
+    const { admin } = await api('/api/session');
+    if (!admin) return showGate();
+    $('who').textContent = 'Admin';
     $('gate').hidden = true;
     $('app').hidden = false;
     showView(location.hash.replace('#', '') || 'downloads');
@@ -446,20 +405,6 @@
   }
 
   /* ---------- Data ---------- */
-  async function allRows(tableId) {
-    const rows = [];
-    let cursor = null;
-    for (;;) {
-      const queries = [Query.limit(100), Query.orderAsc('$id')];
-      if (cursor) queries.push(Query.cursorAfter(cursor));
-      const page = await tables.listRows({ databaseId: DATABASE, tableId, queries });
-      rows.push(...page.rows);
-      if (page.rows.length < 100) break;
-      cursor = page.rows[page.rows.length - 1].$id;
-    }
-    return rows;
-  }
-
   async function releaseCounts() {
     try {
       const response = await fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } });
@@ -477,9 +422,8 @@
   async function load() {
     $('updated').textContent = 'Loading…';
     try {
-      const [downloads, installs, users, signIns, releases] = await Promise.all([
-        allRows('downloads'), allRows('installs'), allRows('users'), allRows('sign_ins'), releaseCounts(),
-      ]);
+      const [rows, releases] = await Promise.all([api('/api/data'), releaseCounts()]);
+      const { downloads, installs, users, sign_ins: signIns } = rows;
       state.data = { downloads, installs, users, signIns, releases };
       render();
       $('updated').textContent = `Updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
