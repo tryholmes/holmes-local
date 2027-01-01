@@ -1,23 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { db, getRow, putRow, clip, countryOf } from '../lib/db.js';
+import { accountFor } from '../lib/accounts.js';
 
 // Holmes calls this on launch ("install") and after signing in ("signin").
-// A signin must carry an Appwrite JWT (Authorization: Bearer <jwt>). The email
-// and name always come from that verified account, never from the body, and
-// accounts whose email is not verified yet are refused.
-const APPWRITE_ENDPOINT = process.env.APPWRITE_ENDPOINT ?? 'https://sfo.cloud.appwrite.io/v1';
-const APPWRITE_PROJECT = process.env.APPWRITE_PROJECT ?? 'holmes';
+// A signin must carry the session token (Authorization: Bearer <token>). The
+// email and name always come from that account, never from the body.
 const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-async function verifiedAccount(req) {
-  const jwt = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim();
-  if (!jwt) return null;
-  const response = await fetch(`${APPWRITE_ENDPOINT}/account`, {
-    headers: { 'X-Appwrite-Project': APPWRITE_PROJECT, 'X-Appwrite-JWT': jwt },
-    signal: AbortSignal.timeout(4000),
-  });
-  return response.ok ? response.json() : null;
-}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Send a POST request.' });
@@ -32,19 +20,6 @@ export default async function handler(req, res) {
     return res.status(400).json({ ok: false, error: 'install_id must be a UUID.' });
   }
 
-  let user = null;
-  if (event === 'signin') {
-    try {
-      user = await verifiedAccount(req);
-    } catch {
-      return res.status(502).json({ ok: false, error: 'Could not check the account.' });
-    }
-    if (!user) return res.status(401).json({ ok: false, error: 'Sign in before sending a signin event.' });
-    if (!user.emailVerification) {
-      return res.status(403).json({ ok: false, error: 'Verify your email address before signing in.' });
-    }
-  }
-
   const now = new Date().toISOString();
   const device = {
     holmes_version: clip(body.holmes_version, 32),
@@ -56,6 +31,10 @@ export default async function handler(req, res) {
 
   try {
     const q = await db();
+    const user = event === 'signin' ? await accountFor(q, req) : null;
+    if (event === 'signin' && !user) {
+      return res.status(401).json({ ok: false, error: 'Sign in before sending a signin event.' });
+    }
     const install = await getRow(q, 'installs', installId);
     await putRow(q, 'installs', installId, {
       ...install,
@@ -64,11 +43,11 @@ export default async function handler(req, res) {
       last_seen: now,
       launches: (install?.launches ?? 0) + 1,
       first_seen: install?.first_seen ?? now,
-      user_id: user ? clip(user.$id, 36) : install?.user_id ?? null,
+      user_id: user ? clip(user.id, 36) : install?.user_id ?? null,
     });
 
     if (user) {
-      const userId = clip(user.$id, 36);
+      const userId = clip(user.id, 36);
       const existing = await getRow(q, 'users', userId);
       await putRow(q, 'users', userId, {
         ...existing,
@@ -78,7 +57,7 @@ export default async function handler(req, res) {
         install_id: installId,
         last_sign_in_at: now,
         sign_ins: (existing?.sign_ins ?? 0) + 1,
-        signed_up_at: existing?.signed_up_at ?? user.$createdAt ?? now,
+        signed_up_at: existing?.signed_up_at ?? user.created_at ?? now,
       });
       // One row per sign in, so the dashboard can chart sign ins per day.
       await putRow(q, 'sign_ins', randomUUID(), {

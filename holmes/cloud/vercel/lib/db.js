@@ -1,6 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 
-// Every analytics row lives in one table, keyed by its kind (downloads,
+// Accounts and sessions have their own tables. Every analytics row lives in one table, keyed by its kind (downloads,
 // installs, users, sign_ins) and id. The fields stay in a JSON column so rows
 // copied from Appwrite keep exactly the shape the dashboard already reads.
 export const KINDS = ['downloads', 'installs', 'users', 'sign_ins'];
@@ -15,15 +15,35 @@ export function sql() {
 
 export async function db() {
   const q = sql();
-  ready ??= q`
-    CREATE TABLE IF NOT EXISTS analytics_rows (
+  ready ??= q.transaction([
+    q`CREATE TABLE IF NOT EXISTS analytics_rows (
       kind text NOT NULL,
       id text NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
       data jsonb NOT NULL DEFAULT '{}'::jsonb,
       PRIMARY KEY (kind, id)
-    )`.catch((err) => { ready = null; throw err; });
+    )`,
+    q`CREATE TABLE IF NOT EXISTS accounts (
+      id text PRIMARY KEY,
+      email text NOT NULL UNIQUE,
+      name text NOT NULL,
+      password_hash text NOT NULL,
+      disabled boolean NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now()
+    )`,
+    q`CREATE TABLE IF NOT EXISTS sessions (
+      token_hash text PRIMARY KEY,
+      account_id text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL
+    )`,
+    q`CREATE TABLE IF NOT EXISTS attempts (
+      key text PRIMARY KEY,
+      count integer NOT NULL,
+      resets_at timestamptz NOT NULL
+    )`,
+  ]).catch((err) => { ready = null; throw err; });
   await ready;
   return q;
 }
